@@ -17,6 +17,7 @@ usage() {
        migrate      stop-old → backup-old → transfer → restore-new → start-new 를 차례로 실행
 
 개별 명령
+  config       장비 주소·포트·계정 등 설정 값을 입력해 jenkins-move.conf 에 저장(빈 값은 다른 명령도 실행할 때 묻는다)
   check        두 장비 SSH 접속과 OS 확인
   preflight    멈추기 전 점검: 구성, 새 장비 Docker·빈 공간·SVN 접속, digest 이미지
   stop-old     preflight 통과 뒤 기존 Jenkins 컨테이너 정지(확인 입력을 받음)
@@ -60,8 +61,67 @@ if [ "$window" = 1 ]; then
     exit "$rc"
 fi
 
-[ -f "$conf" ] || { echo "설정 파일이 없다: $conf (jenkins-move.conf.example 을 복사해 값을 채운다)" >&2; exit 2; }
-. "$conf"
+conf_keys=(NEW_HOST NEW_PORT NEW_USER OLD_HOST OLD_PORT OLD_USER STACK_DIR COMPOSE_FILE JENKINS_VERSION JENKINS_IMAGE)
+declare -A conf_label=(
+    [NEW_HOST]="새 장비 IP"
+    [NEW_PORT]="새 장비 SSH 포트"
+    [NEW_USER]="새 장비 계정(sudo 가능)"
+    [OLD_HOST]="기존 장비 IP"
+    [OLD_PORT]="기존 장비 SSH 포트"
+    [OLD_USER]="기존 장비 계정(sudo 가능)"
+    [STACK_DIR]="Jenkins 스택 폴더"
+    [COMPOSE_FILE]="Compose 파일(스택 폴더 기준)"
+    [JENKINS_VERSION]="Jenkins 버전"
+    [JENKINS_IMAGE]="Jenkins 이미지"
+)
+
+conf_default() {
+    case "$1" in
+        NEW_PORT|OLD_PORT) echo 22 ;;
+        STACK_DIR) echo /var/lib/jenkins-stack ;;
+        COMPOSE_FILE) echo deploy/compose.production.yaml ;;
+        JENKINS_VERSION) echo 2.580.1 ;;
+        JENKINS_IMAGE) echo "jenkins/jenkins:${JENKINS_VERSION}-jdk21" ;;
+    esac
+}
+
+ask_value() {
+    local key=$1 current value
+    current=${!key:-$(conf_default "$key")}
+    while true; do
+        read -r -p "${conf_label[$key]} [$current]: " value
+        value=${value:-$current}
+        case "$key:$value" in
+            *:) echo "  값이 필요하다." ;;
+            *PORT:*[!0-9]*) echo "  포트는 숫자다." ;;
+            *) printf -v "$key" '%s' "$value"; return ;;
+        esac
+    done
+}
+
+if [ -f "$conf" ]; then
+    . "$conf"
+fi
+to_ask=()
+for k in "${conf_keys[@]}"; do
+    if [ "$cmd" = config ] || [ -z "${!k:-}" ]; then
+        to_ask+=("$k")
+    fi
+done
+if [ ${#to_ask[@]} -gt 0 ]; then
+    if [ ! -t 0 ]; then
+        echo "설정 값이 비었다: ${to_ask[*]}. './jenkins-move --window config' 로 입력한다." >&2
+        exit 2
+    fi
+    echo "설정 값을 입력한다. 엔터만 누르면 [ ] 안의 값을 쓴다."
+    for k in "${to_ask[@]}"; do ask_value "$k"; done
+    for k in "${conf_keys[@]}"; do printf '%s=%q\n' "$k" "${!k}"; done > "$conf"
+    echo "저장했다: $conf"
+fi
+if [ "$cmd" = config ]; then
+    for k in "${conf_keys[@]}"; do printf '  %s: %s\n' "${conf_label[$k]}" "${!k}"; done
+    exit 0
+fi
 
 require() {
     local v
@@ -69,7 +129,6 @@ require() {
         [ -n "${!v:-}" ] || { echo "설정 값이 비었다: $v ($conf)" >&2; exit 2; }
     done
 }
-require NEW_HOST NEW_USER STACK_DIR COMPOSE_FILE JENKINS_VERSION JENKINS_IMAGE
 
 ssh_cfg=$(mktemp)
 trap 'rm -f "$ssh_cfg"' EXIT

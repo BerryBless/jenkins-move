@@ -5,18 +5,19 @@ Docker Compose로 돌고 있는 Jenkins(Rocky Linux 9)를 새 Rocky 9 장비로 
 ## 준비
 
 ```bash
-cp jenkins-move.conf.example jenkins-move.conf
+./jenkins-move --window config
 ```
 
-`jenkins-move.conf`에 두 장비의 주소·포트·계정을 채운다. `OLD_HOST`는 기존 장비 IP로 적는다. 복원한 설정 파일에 이 값이 남아 있으면 새 장비에서 켜기 전에 멈춘다.
+새 창에서 두 장비의 IP·SSH 포트·계정과 스택 폴더, Jenkins 버전을 차례로 묻고 `jenkins-move.conf`에 저장한다. 엔터만 누르면 `[ ]` 안의 값을 쓴다. 다른 명령도 빈 값이 있으면 실행할 때 먼저 묻는다. `기존 장비 IP`는 IP로 적는다. 복원한 설정 파일에 이 값이 남아 있으면 새 장비에서 켜기 전에 멈춘다.
 
 SSH, sudo, gpg 암호는 물을 때 직접 입력한다. 출력은 `logs/`에 남는다.
 
-`--window`를 붙이면 새 터미널 창(mintty)에서 실행한다. 암호는 그 창에 입력한다. 부른 쪽은 창이 끝날 때까지 기다렸다가 같은 종료 코드로 끝난다. 에이전트가 대신 실행할 때 쓴다: `./jenkins-move --window docker`
+`--window`를 붙이면 새 터미널 창(mintty)에서 실행한다. 암호와 설정 값은 그 창에 입력한다. 부른 쪽은 창이 끝날 때까지 기다렸다가 같은 종료 코드로 끝난다. 에이전트가 대신 실행할 때 쓴다.
 
 ## 순서
 
 ```bash
+./jenkins-move config         # 장비 주소·계정 입력(처음 한 번)
 ./jenkins-move check          # 두 장비 접속, OS, sudo 확인
 ./jenkins-move docker         # 1단계: 새 장비에 Docker 설치
 ./jenkins-move jenkins        # 2단계: Jenkins 이미지를 받고 시험 기동, 버전 확인 뒤 자동 정리
