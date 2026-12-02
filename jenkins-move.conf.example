@@ -1,0 +1,13 @@
+NEW_HOST=
+NEW_PORT=22
+NEW_USER=
+
+OLD_HOST=
+OLD_PORT=22
+OLD_USER=
+
+STACK_DIR=/var/lib/jenkins-stack
+COMPOSE_FILE=deploy/compose.production.yaml
+
+JENKINS_VERSION=2.580.1
+JENKINS_IMAGE=jenkins/jenkins:2.580.1-jdk21

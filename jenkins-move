@@ -1,0 +1,195 @@
+#!/bin/bash
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+conf=$here/jenkins-move.conf
+state=$here/state.env
+dry_run=0
+
+usage() {
+    cat <<'EOF'
+사용법: ./jenkins-move [--dry-run] [--config 파일] <명령>
+
+1단계  docker       새 장비에 Docker 설치
+2단계  jenkins      새 장비에 Jenkins 이미지를 받고 시험 기동(끝나면 자동 정리)
+3단계  inspect-old  기존 장비 구성 읽기(바꾸는 것 없음)
+       migrate      stop-old → backup-old → transfer → restore-new → start-new 를 차례로 실행
+
+개별 명령
+  check        두 장비 SSH 접속과 OS 확인
+  stop-old     기존 Jenkins 컨테이너 정지(확인 입력을 받음)
+  backup-old   기존 장비에서 데이터·이미지를 묶어 gpg로 암호화
+  transfer     암호화 파일을 기존 장비에서 새 장비로 복사(이 PC에 저장하지 않음)
+  restore-new  새 장비에 풀기
+  start-new    새 장비에서 Jenkins 켜기
+  status-new   새 장비 상태 보기(재부팅 확인용)
+
+비밀번호(SSH, sudo, gpg)는 물을 때 직접 입력한다. 출력은 logs/ 에 남는다.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) dry_run=1; shift ;;
+        --config) conf=$2; shift 2 ;;
+        -h|--help|help) usage; exit 0 ;;
+        -*) echo "알 수 없는 옵션: $1" >&2; usage >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+[ $# -eq 1 ] || { usage >&2; exit 2; }
+cmd=$1
+
+[ -f "$conf" ] || { echo "설정 파일이 없다: $conf (jenkins-move.conf.example 을 복사해 값을 채운다)" >&2; exit 2; }
+. "$conf"
+
+require() {
+    local v
+    for v; do
+        [ -n "${!v:-}" ] || { echo "설정 값이 비었다: $v ($conf)" >&2; exit 2; }
+    done
+}
+require NEW_HOST NEW_USER STACK_DIR COMPOSE_FILE JENKINS_VERSION JENKINS_IMAGE
+
+ssh_cfg=$(mktemp)
+trap 'rm -f "$ssh_cfg"' EXIT
+{
+    printf 'Host jm-new\n  HostName %s\n  Port %s\n  User %s\n' "$NEW_HOST" "${NEW_PORT:-22}" "$NEW_USER"
+    if [ -n "${OLD_HOST:-}" ]; then
+        printf 'Host jm-old\n  HostName %s\n  Port %s\n  User %s\n' "$OLD_HOST" "${OLD_PORT:-22}" "${OLD_USER:-}"
+    fi
+    [ -f "$HOME/.ssh/config" ] && printf 'Include %s\n' "$HOME/.ssh/config"
+} > "$ssh_cfg"
+
+if [ "$dry_run" = 1 ]; then
+    log=/dev/null
+else
+    mkdir -p "$here/logs"
+    log=$here/logs/$(date +%Y%m%d-%H%M%S)-$cmd.log
+fi
+out=
+
+remote() {
+    local host=$1 script=$2 body rc
+    shift 2
+    if [ "$dry_run" = 1 ]; then
+        echo "[dry-run] ssh -t $host sudo bash remote/$script $*"
+        out=/dev/null
+        return 0
+    fi
+    body=$(cat "$here/remote/lib.sh" "$here/remote/$script")
+    local line="sudo bash -c $(printf %q "$body") jenkins-move"
+    local a
+    for a; do line+=" $(printf %q "$a")"; done
+    out=$(mktemp)
+    echo "== $host: $script $* ==" | tee -a "$log"
+    set +e
+    ssh -F "$ssh_cfg" -t "$host" "$line" | tee "$out" | tee -a "$log"
+    rc=${PIPESTATUS[0]}
+    set -e
+    return "$rc"
+}
+
+value() {
+    tr -d '\r' < "$out" | sed -n "s/^$1=//p" | tail -n1
+}
+
+need_old() {
+    require OLD_HOST OLD_USER
+}
+
+do_check() {
+    local h
+    for h in jm-new ${OLD_HOST:+jm-old}; do
+        echo "== $h =="
+        if [ "$dry_run" = 1 ]; then echo "[dry-run] ssh $h (OS·sudo 확인)"; continue; fi
+        ssh -F "$ssh_cfg" "$h" '. /etc/os-release; echo "OS=$PRETTY_NAME"; echo "HOST=$(hostname)"; sudo -n true 2>/dev/null && echo SUDO=no_password || echo SUDO=needs_password; command -v docker >/dev/null && echo "DOCKER=$(docker --version)" || echo DOCKER=none' | tee -a "$log"
+    done
+}
+
+do_stop_old() {
+    need_old
+    cat <<'EOF'
+기존 Jenkins를 멈춘다. 멈추기 전에 Jenkins 화면에서 직접 확인한다:
+  1. Watch 잡 비활성화(Disable this project)
+  2. Verify와 뒤따르는 Publish까지 끝나 실행 중·대기열 0
+  3. Manage Jenkins → Prepare for Shutdown, 실행 중·대기열 0 다시 확인
+EOF
+    if [ "$dry_run" = 0 ]; then
+        local ans
+        read -r -p "셋 다 확인했으면 stop 을 입력한다: " ans
+        [ "$ans" = stop ] || { echo "멈추지 않았다."; exit 1; }
+    fi
+    remote jm-old old-stop.sh "$STACK_DIR" "$COMPOSE_FILE"
+}
+
+do_backup_old() {
+    need_old
+    remote jm-old old-backup.sh "$STACK_DIR" "$COMPOSE_FILE"
+    [ "$dry_run" = 1 ] && return 0
+    local file sha
+    file=$(value TRANSFER_FILE)
+    sha=$(value BACKUP_SHA256)
+    [ -n "$file" ] && [ -n "$sha" ] || { echo "백업 결과를 읽지 못했다. $log 를 본다." >&2; exit 1; }
+    printf 'TRANSFER_FILE=%q\nBACKUP_SHA256=%q\n' "$file" "$sha" > "$state"
+}
+
+load_state() {
+    [ "$dry_run" = 1 ] && { TRANSFER_FILE=${TRANSFER_FILE:-'<backup-old 결과>'}; BACKUP_SHA256=${BACKUP_SHA256:-'<backup-old 결과>'}; return 0; }
+    [ -f "$state" ] || { echo "$state 가 없다. backup-old 를 먼저 실행한다." >&2; exit 1; }
+    . "$state"
+}
+
+do_transfer() {
+    need_old
+    load_state
+    if [ "$dry_run" = 1 ]; then
+        echo "[dry-run] scp -3 jm-old:$TRANSFER_FILE jm-new:jenkins-move.tar.gpg"
+        return 0
+    fi
+    scp -F "$ssh_cfg" -3 "jm-old:$TRANSFER_FILE" "jm-new:jenkins-move.tar.gpg" 2>&1 | tee -a "$log"
+    echo "TRANSFER=done" | tee -a "$log"
+}
+
+do_restore_new() {
+    need_old
+    load_state
+    remote jm-new new-restore.sh "$STACK_DIR" "$BACKUP_SHA256" "$OLD_HOST"
+}
+
+after_start() {
+    cat <<'EOF'
+남은 확인(Jenkins 화면에서 직접):
+  1. 새 주소로 로그인, 네 잡의 빌드 번호가 기존과 같은지
+  2. Manage Jenkins → System → Jenkins URL 을 새 주소로
+  3. Prepare for Shutdown 해제, rocky-builder 온라인
+  4. 위 CURSOR 값이 stop-old 때 기록과 같은지
+  5. Dashboard 수동 실행 성공(SVN 자격 증명 확인)
+  6. Verify → Publish → Dashboard → Watch 순으로 활성화, Watch 1회 수동 실행
+     "기준점 생성"(첫 실행) 메시지가 나오면 바로 Watch를 비활성화한다.
+  7. 새 장비 재부팅 뒤 ./jenkins-move status-new
+EOF
+}
+
+case "$cmd" in
+    check) do_check ;;
+    docker) remote jm-new docker-install.sh ;;
+    jenkins) remote jm-new jenkins-install.sh "$JENKINS_IMAGE" "$JENKINS_VERSION" ;;
+    inspect-old) need_old; remote jm-old old-inspect.sh "$STACK_DIR" "$COMPOSE_FILE" ;;
+    stop-old) do_stop_old ;;
+    backup-old) do_backup_old ;;
+    transfer) do_transfer ;;
+    restore-new) do_restore_new ;;
+    start-new) remote jm-new new-start.sh "$STACK_DIR" "$COMPOSE_FILE"; after_start ;;
+    status-new) remote jm-new new-status.sh "$STACK_DIR" "$COMPOSE_FILE" ;;
+    migrate)
+        do_stop_old
+        do_backup_old
+        do_transfer
+        do_restore_new
+        remote jm-new new-start.sh "$STACK_DIR" "$COMPOSE_FILE"
+        after_start
+        ;;
+    *) echo "알 수 없는 명령: $cmd" >&2; usage >&2; exit 2 ;;
+esac
+echo "로그: $log"

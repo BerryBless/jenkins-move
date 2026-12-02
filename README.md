@@ -1,0 +1,59 @@
+# jenkins-move
+
+Docker Compose로 돌고 있는 Jenkins(Rocky Linux 9)를 새 Rocky 9 장비로 옮기는 도구다. 내 PC(Git Bash)에서 SSH로 두 장비에 명령을 보낸다. 장비에는 아무것도 미리 설치하지 않는다.
+
+## 준비
+
+```bash
+cp jenkins-move.conf.example jenkins-move.conf
+```
+
+`jenkins-move.conf`에 두 장비의 주소·포트·계정을 채운다. `OLD_HOST`는 기존 장비 IP로 적는다. 복원한 설정 파일에 이 값이 남아 있으면 새 장비에서 켜기 전에 멈춘다.
+
+SSH, sudo, gpg 암호는 물을 때 직접 입력한다. 출력은 `logs/`에 남는다.
+
+## 순서
+
+```bash
+./jenkins-move check          # 두 장비 접속, OS, sudo 확인
+./jenkins-move docker         # 1단계: 새 장비에 Docker 설치
+./jenkins-move jenkins        # 2단계: Jenkins 이미지를 받고 시험 기동, 버전 확인 뒤 자동 정리
+./jenkins-move inspect-old    # 3단계 준비: 기존 장비 구성 읽기
+./jenkins-move migrate        # 3단계: 기존 정지 → 백업 → 복사 → 복원 → 새 장비 기동
+```
+
+- 명령마다 `--dry-run`을 붙이면 무엇을 실행할지만 보여 준다.
+- `migrate` 안의 각 단계는 `stop-old`, `backup-old`, `transfer`, `restore-new`, `start-new`로 하나씩 실행할 수도 있다.
+- 재부팅 뒤 상태는 `status-new`로 본다.
+
+## 각 단계가 하는 일
+
+| 명령 | 장비 | 하는 일 | 멈추는 조건 |
+|---|---|---|---|
+| `docker` | 새 | Docker 서명 키 지문을 확인하고 docker-ce와 compose 플러그인을 설치한다. 부팅 때 켜지게 한다 | Rocky 9가 아님, 충돌 패키지(podman-docker, runc 등) 있음, 키 지문 다름 |
+| `jenkins` | 새 | `JENKINS_IMAGE`를 받아 127.0.0.1:18080에 잠깐 띄우고 `X-Jenkins` 버전을 확인한 뒤 멈춘다(`--rm`) | 180초 안에 응답 없음, 버전 다름 |
+| `inspect-old` | 기존 | 프로젝트 이름, profile, 컨테이너, 마운트, 이미지, Jenkins URL, SVN 주소, Watch 기준점을 출력한다 | 읽기만 한다 |
+| `stop-old` | 기존 | 확인 입력 뒤 프로젝트의 모든 컨테이너를 `docker stop`. 재시작 정책 `always`는 `no`로 바꾼다 | 확인 입력이 `stop`이 아님 |
+| `backup-old` | 기존 | `STACK_DIR` 전체와 사용 중인 이미지를 묶고 gpg로 암호화한다. 복호화 시험 뒤 암호문을 SSH 계정 홈에 둔다 | 컨테이너가 돌고 있음, `STACK_DIR` 밖 마운트나 명명된 볼륨이 있음 |
+| `transfer` | 둘 다 | `scp -3`으로 기존 장비에서 새 장비로 바로 복사한다. 내 PC에는 저장하지 않는다 | |
+| `restore-new` | 새 | 해시를 대조하고 복호화, 이미지 적재, `STACK_DIR` 복원 | 해시 다름, `STACK_DIR`가 이미 있음, 설정에 기존 IP가 남아 있음(종료 코드 3) |
+| `start-new` | 새 | 모든 profile로 `up -d --no-build --pull never`, Jenkins 응답과 버전 확인 | |
+
+## 사람이 하는 일
+
+- `stop-old` 전: Jenkins 화면에서 Watch 비활성화, 실행 중 빌드와 대기열 0, Prepare for Shutdown.
+- `restore-new`가 종료 코드 3으로 멈추면, 출력된 파일의 기존 IP를 새 IP로 고친 뒤 `start-new`를 실행한다.
+- `start-new` 뒤: Jenkins URL을 새 주소로 바꾸기, 기준점 값 대조, Dashboard 수동 실행, Verify → Publish → Dashboard → Watch 순으로 잡 활성화, 재부팅 확인.
+
+## 되돌리기
+
+1. 새 장비에서 Watch를 끄고 컨테이너를 멈춘다.
+2. 새 장비가 SVN에 쓴 리비전을 확인한다.
+3. 기존 장비에서 `sudo docker start <컨테이너>`로 다시 켠다. `stop-old`가 재시작 정책을 바꿨다면(`RESTART_CHANGED`) 원래대로 돌려놓는다.
+
+기존 장비의 데이터와 백업은 지우지 않는다.
+
+## 한계
+
+- 데이터가 모두 `STACK_DIR` 아래 바인드 마운트인 구성만 옮긴다. 명명된 볼륨이 있으면 `backup-old`가 멈춘다.
+- 원격 셸은 bash라고 가정한다.
