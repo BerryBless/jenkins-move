@@ -12,6 +12,8 @@ cp jenkins-move.conf.example jenkins-move.conf
 
 SSH, sudo, gpg 암호는 물을 때 직접 입력한다. 출력은 `logs/`에 남는다.
 
+`--window`를 붙이면 새 터미널 창(mintty)에서 실행한다. 암호는 그 창에 입력한다. 부른 쪽은 창이 끝날 때까지 기다렸다가 같은 종료 코드로 끝난다. 에이전트가 대신 실행할 때 쓴다: `./jenkins-move --window docker`
+
 ## 순서
 
 ```bash
@@ -54,6 +56,16 @@ SSH, sudo, gpg 암호는 물을 때 직접 입력한다. 출력은 `logs/`에 �
 3. 기존 장비에서 `sudo docker start <컨테이너>`로 다시 켠다. `stop-old`가 재시작 정책을 바꿨다면(`RESTART_CHANGED`) 원래대로 돌려놓는다.
 
 기존 장비의 데이터와 백업은 지우지 않는다.
+
+## 시험 기록 (2026-12-02, WSL)
+
+Rocky 9.9 WSL 배포판 두 개(기존 2201, 새 2202)로 `check` → `docker` → `jenkins` → `migrate` → 재시작 뒤 `status-new`까지 실행했다. 기존 쪽에는 컨트롤러와 profile `builder` 에이전트를 바인드 마운트로 띄웠다.
+- 1단계: Docker 29.10.1, Compose 5.8.1 설치, 다시 실행하면 `already_installed`
+- 2단계: Jenkins 2.580.1 응답 뒤 시험 컨테이너 정리
+- 3단계: 정지 → 백업 → 복사 → 복원 → 기동. 새 쪽에서 에이전트가 기존 secret으로 온라인, 잡 4개와 기준점 382 유지
+- 재시작 뒤 Docker와 두 컨테이너가 저절로 기동
+
+이 시험에서는 키 인증과 암호 없는 sudo를 썼고, gpg 암호와 `stop` 입력은 가상 터미널로 넣었다. SELinux, SVN 접속, digest 고정 이미지, 기존 IP가 남은 경우는 시험하지 않았다.
 
 ## 한계
 
