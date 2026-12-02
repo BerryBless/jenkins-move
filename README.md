@@ -19,7 +19,8 @@ SSH, sudo, gpg 암호는 물을 때 직접 입력한다. 출력은 `logs/`에 �
 ./jenkins-move docker         # 1단계: 새 장비에 Docker 설치
 ./jenkins-move jenkins        # 2단계: Jenkins 이미지를 받고 시험 기동, 버전 확인 뒤 자동 정리
 ./jenkins-move inspect-old    # 3단계 준비: 기존 장비 구성 읽기
-./jenkins-move migrate        # 3단계: 기존 정지 → 백업 → 복사 → 복원 → 새 장비 기동
+./jenkins-move preflight      # 멈추기 전 점검(바꾸는 것 없음)
+./jenkins-move migrate        # 3단계: 점검 → 기존 정지 → 백업 → 복사 → 복원 → 새 장비 기동
 ```
 
 - 명령마다 `--dry-run`을 붙이면 무엇을 실행할지만 보여 준다.
@@ -33,7 +34,8 @@ SSH, sudo, gpg 암호는 물을 때 직접 입력한다. 출력은 `logs/`에 �
 | `docker` | 새 | Docker 서명 키 지문을 확인하고 docker-ce와 compose 플러그인을 설치한다. 부팅 때 켜지게 한다 | Rocky 9가 아님, 충돌 패키지(podman-docker, runc 등) 있음, 키 지문 다름 |
 | `jenkins` | 새 | `JENKINS_IMAGE`를 받아 127.0.0.1:18080에 잠깐 띄우고 `X-Jenkins` 버전을 확인한 뒤 멈춘다(`--rm`) | 180초 안에 응답 없음, 버전 다름 |
 | `inspect-old` | 기존 | 프로젝트 이름, profile, 컨테이너, 마운트, 이미지, Jenkins URL, SVN 주소, Watch 기준점을 출력한다 | 읽기만 한다 |
-| `stop-old` | 기존 | 확인 입력 뒤 프로젝트의 모든 컨테이너를 `docker stop`. 재시작 정책 `always`는 `no`로 바꾼다 | 확인 입력이 `stop`이 아님 |
+| `preflight` | 둘 다 | 기존 장비 구성을 읽고, 새 장비의 Docker, 빈 `STACK_DIR`, 빈 공간(데이터 크기의 3배), SVN 포트 접속을 확인한다. digest로 고정된 이미지는 새 장비에서 미리 받는다 | 바인드 마운트만이 아님, SVN 주소가 localhost, SVN 포트 닫힘, 새 장비에 Docker 없음 |
+| `stop-old` | 기존 | `preflight` 통과와 확인 입력 뒤 프로젝트의 모든 컨테이너를 `docker stop`. 재시작 정책 `always`는 `no`로 바꾼다 | 확인 입력이 `stop`이 아님 |
 | `backup-old` | 기존 | `STACK_DIR` 전체와 사용 중인 이미지를 묶고 gpg로 암호화한다. 복호화 시험 뒤 암호문을 SSH 계정 홈에 둔다 | 컨테이너가 돌고 있음, `STACK_DIR` 밖 마운트나 명명된 볼륨이 있음 |
 | `transfer` | 둘 다 | `scp -3`으로 기존 장비에서 새 장비로 바로 복사한다. 내 PC에는 저장하지 않는다 | |
 | `restore-new` | 새 | 해시를 대조하고 복호화, 이미지 적재, `STACK_DIR` 복원 | 해시 다름, `STACK_DIR`가 이미 있음, 설정에 기존 IP가 남아 있음(종료 코드 3) |

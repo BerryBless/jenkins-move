@@ -1,5 +1,6 @@
 stack=$1
 compose=$stack/$2
+old_addr=${3:-}
 
 project=$(compose_project "$compose")
 echo "PROJECT=$project"
@@ -32,14 +33,15 @@ fi
 if [ -n "$home" ]; then
     echo "JENKINS_HOME=$home"
     sed -n 's:.*<jenkinsUrl>\(.*\)</jenkinsUrl>.*:JENKINS_URL=\1:p' "$home/jenkins.model.JenkinsLocationConfiguration.xml" 2>/dev/null || true
-    grep -h -o '<remote>[^<]*</remote>' "$home"/jobs/*/config.xml 2>/dev/null | sed 's:</\?remote>::g' | sort -u | sed 's/^/SVN_REMOTE=/'
+    grep -h -o '<remote>[^<]*</remote>' "$home"/jobs/*/config.xml 2>/dev/null | sed 's:</\?remote>::g' | sort -u | sed 's/^/SVN_REMOTE=/' || true
 else
     echo "JENKINS_HOME=not_found"
 fi
 
-find "$stack" -name watch_last_rev.txt -type f 2>/dev/null | while read -r f; do
-    echo "CURSOR=$f $(head -c 100 "$f" | tr -d '\r\n')"
-done
+print_cursors "$stack"
 
-echo "STACK_SIZE=$(du -sh "$stack" | cut -f1)"
+if [ -n "$old_addr" ]; then
+    grep -rIn -F -- "$old_addr" "$stack/deploy" 2>/dev/null | sed 's/^/OLD_ADDRESS_REF=/' || true
+fi
+echo "STACK_BYTES=$(du -sb "$stack" | cut -f1)"
 ls -dZ "$stack" "$stack"/* | sed 's/^/SELINUX=/'

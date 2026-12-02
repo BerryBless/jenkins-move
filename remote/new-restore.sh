@@ -10,22 +10,24 @@ src=$(getent passwd "$owner" | cut -d: -f6)/jenkins-move.tar.gpg
 
 in=/var/backups/jenkins-stack/move-in-$(date +%Y%m%d-%H%M%S)
 install -d -m 0700 "$in"
-mv "$src" "$in/"
-chown root:root "$in/jenkins-move.tar.gpg"
 cd "$in"
 
 echo "기존 장비에서 정한 gpg 암호를 입력한다."
-gpg --pinentry-mode loopback -d jenkins-move.tar.gpg | tar -xf -
+gpg --pinentry-mode loopback -d "$src" | tar -xf -
 sha256sum -c SHA256SUMS
+mv "$src" "$in/"
+chown root:root "$in/jenkins-move.tar.gpg"
 
 gunzip -c images.tar.gz | docker load
 while read -r ref; do
-    echo "IMAGE=$ref $(docker image inspect --format '{{.Id}}' "$ref")"
+    id=$(docker image inspect --format '{{.Id}}' "$ref") || fail "이미지 참조를 찾지 못했다: $ref"
+    echo "IMAGE=$ref $id"
 done < images.list
 
 tar --numeric-owner --selinux --xattrs -C "$(dirname "$stack")" -xzf jenkins-stack.tar.gz
 ls -dnZ "$stack" "$stack"/* | sed 's/^/RESTORED=/'
 echo "RESTORE_DIR=$in"
+print_cursors "$stack"
 
 refs=$(grep -rIn -F -- "$old_addr" "$stack/deploy" 2>/dev/null || true)
 if [ -n "$refs" ]; then

@@ -40,6 +40,12 @@ check_bind_layout() {
     return "$bad"
 }
 
+print_cursors() {
+    find "$1" -name watch_last_rev.txt -type f 2>/dev/null | while read -r f; do
+        echo "CURSOR=$f $(head -c 100 "$f" | tr -d '\r\n')"
+    done
+}
+
 jenkins_status() {
     local project=$1 c hp host port version
     docker ps -a --filter "label=com.docker.compose.project=$project" --format 'CONTAINER={{.Names}} {{.State}} {{.Status}}'
@@ -50,7 +56,7 @@ jenkins_status() {
         port=${hp##*:}
         case "$host" in 0.0.0.0|'[::]') host=127.0.0.1 ;; esac
         for _ in $(seq 1 90); do
-            version=$(curl -s -o /dev/null -D - "http://$host:$port/login" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-jenkins"{print $2}')
+            version=$(curl -s -o /dev/null -D - "http://$host:$port/login" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-jenkins"{print $2}' || true)
             [ -n "$version" ] && break
             sleep 2
         done

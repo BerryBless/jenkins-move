@@ -21,7 +21,7 @@ trap 'docker stop "$name" >/dev/null' EXIT
 
 version=
 for _ in $(seq 1 90); do
-    version=$(curl -s -o /dev/null -D - "http://127.0.0.1:$port/login" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-jenkins"{print $2}')
+    version=$(curl -s -o /dev/null -D - "http://127.0.0.1:$port/login" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-jenkins"{print $2}' || true)
     [ -n "$version" ] && break
     sleep 2
 done

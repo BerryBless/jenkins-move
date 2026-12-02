@@ -19,7 +19,5 @@ for c in $(project_containers "$project"); do
 done
 
 docker ps -a --filter "label=com.docker.compose.project=$project" --format 'CONTAINER={{.Names}} {{.State}} {{.Status}}'
-find "$stack" -name watch_last_rev.txt -type f 2>/dev/null | while read -r f; do
-    echo "CURSOR=$f $(head -c 100 "$f" | tr -d '\r\n')"
-done
+print_cursors "$stack"
 echo "STATUS=old_stopped"

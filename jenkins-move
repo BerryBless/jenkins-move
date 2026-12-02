@@ -17,7 +17,8 @@ usage() {
 
 개별 명령
   check        두 장비 SSH 접속과 OS 확인
-  stop-old     기존 Jenkins 컨테이너 정지(확인 입력을 받음)
+  preflight    멈추기 전 점검: 구성, 새 장비 Docker·빈 공간·SVN 접속, digest 이미지
+  stop-old     preflight 통과 뒤 기존 Jenkins 컨테이너 정지(확인 입력을 받음)
   backup-old   기존 장비에서 데이터·이미지를 묶어 gpg로 암호화
   transfer     암호화 파일을 기존 장비에서 새 장비로 복사(이 PC에 저장하지 않음)
   restore-new  새 장비에 풀기
@@ -54,11 +55,13 @@ require NEW_HOST NEW_USER STACK_DIR COMPOSE_FILE JENKINS_VERSION JENKINS_IMAGE
 ssh_cfg=$(mktemp)
 trap 'rm -f "$ssh_cfg"' EXIT
 {
-    printf 'Host jm-new\n  HostName %s\n  Port %s\n  User %s\n' "$NEW_HOST" "${NEW_PORT:-22}" "$NEW_USER"
-    if [ -n "${OLD_HOST:-}" ]; then
-        printf 'Host jm-old\n  HostName %s\n  Port %s\n  User %s\n' "$OLD_HOST" "${OLD_PORT:-22}" "${OLD_USER:-}"
+    if [ -f "$HOME/.ssh/config" ]; then
+        printf 'Include "%s"\n' "$HOME/.ssh/config"
     fi
-    [ -f "$HOME/.ssh/config" ] && printf 'Include %s\n' "$HOME/.ssh/config"
+    printf 'Host jm-new\n  HostName %s\n  Port %s\n  User %s\n  ServerAliveInterval 30\n' "$NEW_HOST" "${NEW_PORT:-22}" "$NEW_USER"
+    if [ -n "${OLD_HOST:-}" ]; then
+        printf 'Host jm-old\n  HostName %s\n  Port %s\n  User %s\n  ServerAliveInterval 30\n' "$OLD_HOST" "${OLD_PORT:-22}" "${OLD_USER:-}"
+    fi
 } > "$ssh_cfg"
 
 if [ "$dry_run" = 1 ]; then
@@ -107,8 +110,48 @@ do_check() {
     done
 }
 
+svn_target() {
+    local url=$1 scheme rest auth host port
+    scheme=${url%%://*}
+    rest=${url#*://}
+    auth=${rest%%/*}
+    auth=${auth##*@}
+    host=${auth%:*}
+    if [ "$host" != "$auth" ]; then
+        port=${auth##*:}
+    else
+        case "$scheme" in
+            svn) port=3690 ;;
+            https) port=443 ;;
+            *) port=80 ;;
+        esac
+    fi
+    echo "$host:$port"
+}
+
+do_preflight() {
+    need_old
+    remote jm-old old-inspect.sh "$STACK_DIR" "$COMPOSE_FILE" "$OLD_HOST" || { echo "기존 장비 점검이 실패했다." >&2; exit 1; }
+    [ "$dry_run" = 1 ] && { echo "[dry-run] ssh -t jm-new sudo bash remote/new-preflight.sh $STACK_DIR <크기> svn=... image=..."; return 0; }
+    local layout bytes args=() url ref
+    layout=$(value LAYOUT)
+    [ "$layout" = bind ] || { echo "데이터가 $STACK_DIR 아래 바인드 마운트만이 아니다(LAYOUT=$layout). 이 도구로 옮기지 않는다." >&2; exit 1; }
+    bytes=$(value STACK_BYTES)
+    while read -r url; do
+        [ -n "$url" ] && args+=("svn=$(svn_target "$url")")
+    done < <(tr -d '\r' < "$out" | sed -n 's/^SVN_REMOTE=//p' | sort -u)
+    while read -r ref; do
+        [ -n "$ref" ] && args+=("image=$ref")
+    done < <(tr -d '\r' < "$out" | sed -n 's/^IMAGE=\([^ ]*\) .*/\1/p')
+    if tr -d '\r' < "$out" | grep -q '^OLD_ADDRESS_REF='; then
+        echo "주의: 기존 장비 deploy 설정에 기존 IP가 있다(위 OLD_ADDRESS_REF). restore-new 뒤 새 IP로 고친 다음 start-new 를 실행해야 한다."
+    fi
+    remote jm-new new-preflight.sh "$STACK_DIR" "$bytes" "${args[@]}" || { echo "새 장비 점검이 실패했다. 기존 Jenkins는 멈추지 않았다." >&2; exit 1; }
+}
+
 do_stop_old() {
     need_old
+    do_preflight
     cat <<'EOF'
 기존 Jenkins를 멈춘다. 멈추기 전에 Jenkins 화면에서 직접 확인한다:
   1. Watch 잡 비활성화(Disable this project)
@@ -175,7 +218,8 @@ case "$cmd" in
     check) do_check ;;
     docker) remote jm-new docker-install.sh ;;
     jenkins) remote jm-new jenkins-install.sh "$JENKINS_IMAGE" "$JENKINS_VERSION" ;;
-    inspect-old) need_old; remote jm-old old-inspect.sh "$STACK_DIR" "$COMPOSE_FILE" ;;
+    inspect-old) need_old; remote jm-old old-inspect.sh "$STACK_DIR" "$COMPOSE_FILE" "$OLD_HOST" ;;
+    preflight) do_preflight ;;
     stop-old) do_stop_old ;;
     backup-old) do_backup_old ;;
     transfer) do_transfer ;;
